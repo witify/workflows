@@ -60,7 +60,7 @@ Both live in the organization settings, Repository, Rulesets, and appear in each
 | --- | --- | --- |
 | `head` | `dev` | Branch that holds the work to release. Must match the `branches` of the `push` trigger. |
 | `base` | the default branch | Branch that receives the release. |
-| `title` | `Release` | Title given to the pull request when it is created. Never changed afterwards. |
+| `title` | `Release` | Start of the pull request title. The proposed version follows it (`Release 1.4.0`) and is kept up to date on every refresh. |
 | `language` | `fr` | Language of the changelog: `fr` or `en`. |
 | `model` | `gpt-6-luna` | OpenAI model that writes the changelog and chooses the bump. |
 | `dry_run` | `false` | Write the body to the run summary and create or change nothing. |

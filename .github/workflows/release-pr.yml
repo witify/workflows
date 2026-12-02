@@ -42,7 +42,7 @@ on:
         type: string
         default: ""
       title:
-        description: Title given to the pull request when it is created. Never changed afterwards.
+        description: Start of the pull request title. The proposed version follows it ("Release 1.4.0") and is kept up to date on every refresh.
         type: string
         default: Release
       language:
@@ -262,7 +262,8 @@ jobs:
           # release.yml computes the version again at merge time, with the same rule.
           latest="$(git tag --list | { grep -E '^v?[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sed 's/^v//' | sort -V | tail -n 1)"
           if [ -z "$latest" ]; then
-            version_line="**$l_first_version${sep}v1.0.0**"
+            version="v1.0.0"
+            version_line="**$l_first_version$sep$version**"
           else
             IFS=. read -r major minor _ <<< "$latest"
             if [ "$bump" = "major" ]; then
@@ -272,6 +273,7 @@ jobs:
             fi
             version_line="**$l_next_version$sep$version** (\`$bump\`)"
           fi
+          title="$TITLE ${version#v}"
 
           # --- Deployment notes, read from the diff ------------------------
 
@@ -333,13 +335,16 @@ jobs:
             {
               echo "Dry run: $head → $base, $ahead commits, $pr_count pull requests. $action"
               echo
+              echo "Title: $title"
+              echo
               cat "$work/body.md"
             } | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
           if [ -n "$existing" ]; then
-            gh api --method PATCH "repos/$REPO/pulls/$existing" -F "body=@$work/body.md" --jq .html_url | tee -a "$GITHUB_STEP_SUMMARY"
+            # The title follows the version: a later push can change the bump.
+            gh api --method PATCH "repos/$REPO/pulls/$existing" -f "title=$title" -F "body=@$work/body.md" --jq .html_url | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            gh pr create --repo "$REPO" --base "$base" --head "$head" --title "$TITLE" --body-file "$work/body.md" | tee -a "$GITHUB_STEP_SUMMARY"
+            gh pr create --repo "$REPO" --base "$base" --head "$head" --title "$title" --body-file "$work/body.md" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
