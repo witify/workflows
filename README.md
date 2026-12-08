@@ -33,12 +33,14 @@ jobs:
     uses: witify/workflows/.github/workflows/release-pr.yml@v1
     secrets:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 ```
 
-The repository needs two things:
+The repository needs three things:
 
-- the organization secret `OPENAI_API_KEY` shared with it (organization settings, Secrets and variables, Actions);
-- "Allow GitHub Actions to create and approve pull requests" turned on (repository settings, Actions, General).
+- the secret `OPENAI_API_KEY`: an organization secret shared with it (organization settings, Secrets and variables, Actions), or a repository secret;
+- the release GitHub App installed on it, and its private key in the secret `RELEASE_APP_PRIVATE_KEY` (see [GitHub App](#github-app));
+- "Allow GitHub Actions to create and approve pull requests" turned on (repository settings, Actions, General), for the day the app is not available and `GITHUB_TOKEN` opens the pull request.
 
 **Strongly recommended: set the custom property `release_flow` to `true` on the repository** (repository settings, Custom properties). Two organization rulesets target every repository where it is `true`, so a project has nothing else to create. From the command line, with a token that has the `admin:org` scope:
 
@@ -54,6 +56,36 @@ EOF
 
 Both live in the organization settings, Repository, Rulesets, and appear in each repository's settings, Rules, Rulesets. The repository's default branch must be the branch that receives releases (`main` or `master`), not `dev`: the first ruleset targets the default branch.
 
+### GitHub App
+
+GitHub starts no workflow for a pull request that `GITHUB_TOKEN` opened. The checks of the project would then skip the first push of every release: they only start at the next push to `dev`. So a GitHub App opens the release pull request, and the checks run on it from the start (see [Checks](#checks)).
+
+One app serves every organization: [Witify Release](https://github.com/apps/witify-release), created once in the `witify` organization with:
+
+- **Repository permissions**: Contents, read and write; Pull requests, read and write. This workflow asks for a token limited to the calling repository, with Contents read and Pull requests write. The write access to contents is for the projects that push their release branch themselves.
+- **Webhook**: not active.
+- **Where can this GitHub App be installed**: any account, so that the other organizations can install it. Installing it gives nothing to anyone without the private key.
+
+Then, for each organization that holds projects:
+
+1. Install the app on the organization, for all its repositories: https://github.com/apps/witify-release/installations/new.
+2. Store the private key of the app (the `.pem` file) in the secret `RELEASE_APP_PRIVATE_KEY`:
+   - as an organization secret, when the plan of the organization shares secrets with private repositories:
+
+     ```sh
+     gh secret set RELEASE_APP_PRIVATE_KEY --org <org> --visibility all < release-app.pem
+     ```
+
+   - as a repository secret otherwise (a free organization shares its secrets with public repositories only):
+
+     ```sh
+     gh secret set RELEASE_APP_PRIVATE_KEY --repo <org>/<repo> < release-app.pem
+     ```
+
+The Client ID of the app is not a secret: it is the default of the `app-client-id` input, so a project passes the private key and nothing else.
+
+Without the secret, when the app is not installed on the repository, or when GitHub refuses the token, `GITHUB_TOKEN` opens the pull request and the run shows a warning. To check the setup of a project, run its Release PR workflow with `dry_run: true`: the summary says which of the two would open the pull request.
+
 ### Inputs
 
 | Input | Default | Purpose |
@@ -63,18 +95,15 @@ Both live in the organization settings, Repository, Rulesets, and appear in each
 | `title` | `Release` | Start of the pull request title. The proposed version follows it (`Release 1.4.0`) and is kept up to date on every refresh. |
 | `language` | `fr` | Language of the changelog: `fr` or `en`. |
 | `model` | `gpt-6-luna` | OpenAI model that writes the changelog and chooses the bump. |
+| `app-client-id` | Witify's release app | Client ID of the [GitHub App](#github-app) that opens the pull request. Used only with the `RELEASE_APP_PRIVATE_KEY` secret. |
 | `dry_run` | `false` | Write the body to the run summary and create or change nothing. |
 
 ### What to know
 
 - **Manual notes are kept.** The generated block sits between `<!-- release-pr:start -->` and `<!-- release-pr:end -->`. Text written outside the markers survives every refresh.
-- **It never blocks a release.** Without `OPENAI_API_KEY`, or when the API fails, the pull request lists the merged pull requests as they are, the version is `minor` and the run shows a warning.
+- **It never blocks a release.** Without `OPENAI_API_KEY`, or when the API fails, the pull request lists the merged pull requests as they are, the version is `minor` and the run shows a warning. Without the GitHub App token, `GITHUB_TOKEN` opens the pull request and the run shows a warning.
 - **Merge the release pull request with a merge commit.** A squash or a rebase puts new commits on the default branch, so the commits of `dev` are never part of its history: they stay ahead, come back in the next changelog and deployment notes, and the two branches can conflict later. The release itself is still created. Merging the default branch back into `dev` does not fix it; only resetting `dev` to the default branch does. The `release_flow` property of the [setup](#setup) prevents the mistake.
-- **Run the checks on `dev` only.** Tests, Larastan, Pint and the other check workflows trigger on pull requests into `dev` and on pushes to `dev`, never on the default branch: give `push` and `pull_request` a `branches` filter without it, or `branches-ignore: [<default branch>]`. The release pull request merges with a merge commit, so the default branch receives the exact tree `dev` already checked; running the checks again finds nothing new. It also avoids two problems:
-  - github-actions[bot] opens the release pull request, so GitHub holds its `pull_request` runs for a maintainer's approval, then closes them as failed ("No jobs were run") when the pull request merges without that approval, and emails a "Run failed" for each;
-  - a Pint workflow on the default branch would push its "Fix styling" commit there, which the merge-commit ruleset blocks.
-
-  A hotfix goes through `dev` and a release. A project whose default branch requires status checks needs a GitHub App token to open the release pull request instead.
+- **The release pull request is the last check before production.** The check workflows of the project run on it at every push to `dev` (see [Checks](#checks)). Merge it when they are green.
 - **Try it first** on a project with `dry_run: true`.
 
 ## Release
@@ -172,6 +201,46 @@ jobs:
 - **A push to any other branch builds nothing.** The run says so and succeeds.
 - **The build fails when none of the paths exists**, so a wrong `paths` or `build-command` shows as a red run instead of an empty deploy.
 - **The deploy branch is force-pushed on every run**: never commit to it by hand.
+
+## Checks
+
+A convention, not a reusable workflow: the jobs differ from one project to the next, the triggers do not. Tests, Larastan, Pint, the frontend checks and every other check workflow trigger on pull requests only, never on `push`:
+
+```yaml
+on:
+  pull_request:
+    paths:
+      - "**.php"
+      - "composer.json"
+      - "composer.lock"
+      - "phpunit.xml"
+      - ".env.ci"
+      - ".github/workflows/run-tests.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+```
+
+What runs, and when:
+
+| Event | Checks |
+| --- | --- |
+| Push to a branch without a pull request | None. |
+| Pull request into `dev`, or into the default branch (Dependabot, a hotfix) | Those its diff touches, once per push. |
+| Merge into `dev`, or direct push to `dev` | Those the release touches, once, on the release pull request. |
+| Push to the default branch | None: the release pull request checked it. |
+
+What to know:
+
+- **One run per commit.** A `push` trigger next to `pull_request` runs every check twice on a branch that has a pull request, and `dev` is the head branch of the release pull request. Keep no `push` trigger, on any branch.
+- **The release pull request replaces the checks on `dev`.** Every push to `dev` refreshes it, and its run checks the result of merging `dev` into the default branch: a direct push to `dev`, two pull requests that each passed but break together, and a hotfix on the default branch are all covered. It needs the [GitHub App](#github-app): without it the first push of each release is not checked.
+- **`paths` reads the whole pull request**, not the last push. On the release pull request a check runs as long as the release touches its files, so a failure cannot hide behind a later push that changed something else. List the workflow file itself in its `paths`.
+- **No `branches` filter on `pull_request`.** Dependabot and hotfix pull requests target the default branch, and they need the checks too.
+- **No required status check with `paths`.** A workflow that `paths` skips reports nothing, so a required check would wait forever. Require no check, or move the filter into the job.
+- **Pint checks, it does not commit**: `vendor/bin/pint --test`. A "Fix styling" commit pushed by the workflow starts every check again, and the merge-commit ruleset refuses it on the default branch.
+- **A project without a release pull request** (no `dev`, or no Release PR workflow) keeps a `push` trigger on its integration branch: nothing else checks what lands there.
 
 ## Versions
 

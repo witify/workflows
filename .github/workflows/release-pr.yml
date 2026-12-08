@@ -21,6 +21,11 @@ name: Release PR
 #       uses: witify/workflows/.github/workflows/release-pr.yml@v1
 #       secrets:
 #         OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+#         RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+#
+# With RELEASE_APP_PRIVATE_KEY a GitHub App opens the pull request, so the check
+# workflows of the project run on it from the first push (see the README,
+# Release PR, GitHub App).
 #
 # Nothing is written to the repository: the changelog lives in the pull request
 # body, between two markers, and text written outside the markers is kept on
@@ -53,11 +58,18 @@ on:
         description: OpenAI model that writes the changelog and chooses the bump.
         type: string
         default: gpt-6-luna
+      app-client-id:
+        description: Client ID of the GitHub App that opens the pull request. Used only with the RELEASE_APP_PRIVATE_KEY secret. The default is Witify's release app (github.com/apps/witify-release); a Client ID is not a secret.
+        type: string
+        default: Iv23linHX82XRYEzxsE8
       dry_run:
         description: Write the pull request body to the run summary and create or change nothing.
         type: boolean
         default: false
     secrets:
+      RELEASE_APP_PRIVATE_KEY:
+        description: Private key of the GitHub App that opens the pull request. Without it GITHUB_TOKEN opens it, and the check workflows of the project do not run on it until the next push.
+        required: false
       OPENAI_API_KEY:
         description: OpenAI API key. Without it the pull request lists the merged pull requests as they are and the version is minor.
         required: false
@@ -73,6 +85,9 @@ jobs:
     concurrency:
       group: release-pr-${{ github.repository }}-${{ inputs.head }}
       cancel-in-progress: true
+    env:
+      # The secrets context cannot be read in a step's `if`.
+      HAS_APP_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY != '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -81,9 +96,27 @@ jobs:
           fetch-depth: 0
           filter: blob:none
 
+      # GitHub starts no workflow for a pull request GITHUB_TOKEN opened: the
+      # checks of the project would wait for the next push. A token of the
+      # GitHub App opens it instead, limited to this repository and to what
+      # opening a pull request needs. A failure here never blocks the release
+      # pull request: the next step falls back to GITHUB_TOKEN. A dry run
+      # creates the token too, and says which of the two would open it.
+      - name: Create the GitHub App token
+        id: app-token
+        if: ${{ env.HAS_APP_KEY == 'true' && inputs.app-client-id != '' }}
+        continue-on-error: true
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-pull-requests: write
+
       - name: Open or refresh the release pull request
         env:
           GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
           REPO: ${{ github.repository }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           BASE_BRANCH: ${{ inputs.base }}
@@ -330,8 +363,10 @@ jobs:
           fi
 
           if [ "$DRY_RUN" = "true" ]; then
-            action="Would create the pull request."
-            if [ -n "$existing" ]; then action="Would refresh #$existing."; fi
+            opener="GITHUB_TOKEN (no GitHub App token: the checks would not run until the next push)"
+            if [ -n "${APP_TOKEN:-}" ]; then opener="the GitHub App"; fi
+            action="Would create the pull request, opened by $opener."
+            if [ -n "$existing" ]; then action="Would refresh #$existing. A new one would be opened by $opener."; fi
             {
               echo "Dry run: $head → $base, $ahead commits, $pr_count pull requests. $action"
               echo
@@ -346,5 +381,12 @@ jobs:
             # The title follows the version: a later push can change the bump.
             gh api --method PATCH "repos/$REPO/pulls/$existing" -f "title=$title" -F "body=@$work/body.md" --jq .html_url | tee -a "$GITHUB_STEP_SUMMARY"
           else
+            # Only the opening needs the GitHub App: afterwards, each push to the
+            # head branch starts the checks of the pull request by itself.
+            if [ -n "${APP_TOKEN:-}" ]; then
+              export GH_TOKEN="$APP_TOKEN"
+            else
+              echo "::warning::No GitHub App token: GITHUB_TOKEN opens the pull request, so the checks do not run on it until the next push to '$head'. See the README of witify/workflows, Release PR, GitHub App."
+            fi
             gh pr create --repo "$REPO" --base "$base" --head "$head" --title "$title" --body-file "$work/body.md" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
