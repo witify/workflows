@@ -96,8 +96,9 @@ jobs:
           fetch-depth: 0
           filter: blob:none
 
-      # GitHub starts no workflow for a pull request GITHUB_TOKEN opened: the
-      # checks of the project would wait for the next push. A token of the
+      # GitHub holds the workflows of a pull request GITHUB_TOKEN opened for an
+      # approval, and closes them as failed at the merge: the checks of the
+      # project would wait for the next push. A token of the
       # GitHub App opens it instead, limited to this repository and to what
       # opening a pull request needs. A failure here never blocks the release
       # pull request: the next step falls back to GITHUB_TOKEN. A dry run

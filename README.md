@@ -58,7 +58,7 @@ Both live in the organization settings, Repository, Rulesets, and appear in each
 
 ### GitHub App
 
-GitHub starts no workflow for a pull request that `GITHUB_TOKEN` opened. The checks of the project would then skip the first push of every release: they only start at the next push to `dev`. So a GitHub App opens the release pull request, and the checks run on it from the start (see [Checks](#checks)).
+GitHub holds the workflows of a pull request that `GITHUB_TOKEN` opened for an approval: the runs are created without a job, then closed as failed when the pull request merges. The checks of the project would then skip the first push of every release: they only run from the next push to `dev`. So a GitHub App opens the release pull request, and the checks run on it from the start (see [Checks](#checks)).
 
 One app serves every organization: [Witify Release](https://github.com/apps/witify-release), created once in the `witify` organization with:
 
@@ -158,10 +158,6 @@ name: Build deploy branch
 on:
   push:
     branches: [dev, main]
-  workflow_run:
-    workflows: ["Laravel Pint"]
-    types: [completed]
-    branches: [dev, main]
 
 permissions:
   contents: write
@@ -171,8 +167,8 @@ jobs:
     uses: witify/workflows/.github/workflows/deploy-branch.yml@v1
 ```
 
-- Use `master` instead of `main` in both `branches` lists when the production branch is `master`.
-- Keep the `workflow_run` trigger only when the project has a "Laravel Pint" workflow (use its exact `name`) that pushes a "Fix styling" commit. A push made with `GITHUB_TOKEN` starts no `push` run, so without it the deploy branch misses that commit.
+- Use `master` instead of `main` in `branches` when the production branch is `master`.
+- No `workflow_run` trigger on "Laravel Pint". It was for the projects whose Pint workflow pushed a "Fix styling" commit; Pint only checks now (see [Checks](#checks)). With Pint on pull requests, the trigger would even rebuild `deploy-dev` after each of its runs on the release pull request, whose head branch is `dev`.
 - Then point the Forge site at `deploy` (production) or `deploy-dev` (staging).
 
 ### Inputs
@@ -238,7 +234,45 @@ What to know:
 - **The release pull request replaces the checks on `dev`.** Every push to `dev` refreshes it, and its run checks the result of merging `dev` into the default branch: a direct push to `dev`, two pull requests that each passed but break together, and a hotfix on the default branch are all covered. It needs the [GitHub App](#github-app): without it the first push of each release is not checked.
 - **`paths` reads the whole pull request**, not the last push. On the release pull request a check runs as long as the release touches its files, so a failure cannot hide behind a later push that changed something else. List the workflow file itself in its `paths`.
 - **No `branches` filter on `pull_request`.** Dependabot and hotfix pull requests target the default branch, and they need the checks too.
-- **No required status check with `paths`.** A workflow that `paths` skips reports nothing, so a required check would wait forever. Require no check, or move the filter into the job.
+- **No required status check with `paths`.** A workflow that `paths` skips reports nothing, so a required check would wait forever. Require no check, or move the filter into the job: the workflow starts on every pull request, a first job reads the files of the pull request, and the check is skipped, which reports a success, when none matters to it.
+
+  ```yaml
+  on:
+    pull_request:
+    workflow_dispatch:
+
+  jobs:
+    changes:
+      name: Changed files
+      runs-on: ubuntu-latest
+      permissions:
+        pull-requests: read
+      outputs:
+        match: ${{ steps.filter.outputs.match }}
+      steps:
+        - id: filter
+          env:
+            GH_TOKEN: ${{ github.token }}
+            REPO: ${{ github.repository }}
+            PR: ${{ github.event.pull_request.number }}
+            PATTERN: '\.php$|^composer\.(json|lock)$|^phpunit\.xml$|^(database|lang|tests)/|^\.github/workflows/run-tests\.yml$'
+          run: |
+            # A manual run, an unreadable list or a list GitHub cut short (3000
+            # files): run the check rather than skip it.
+            match=true
+            if [ -n "$PR" ] && files="$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)')"; then
+              if [ "$(grep -c . <<< "$files")" -lt 3000 ] && ! grep -qE "$PATTERN" <<< "$files"; then
+                match=false
+              fi
+            fi
+            echo "match=$match" | tee -a "$GITHUB_OUTPUT"
+
+    testing:
+      name: PHPUnit
+      needs: changes
+      # Also runs when the first job failed: only a clear "no" skips the check.
+      if: ${{ !cancelled() && needs.changes.outputs.match != 'false' }}
+  ```
 - **Pint checks, it does not commit**: `vendor/bin/pint --test`. A "Fix styling" commit pushed by the workflow starts every check again, and the merge-commit ruleset refuses it on the default branch.
 - **A project without a release pull request** (no `dev`, or no Release PR workflow) keeps a `push` trigger on its integration branch: nothing else checks what lands there.
 
