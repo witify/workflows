@@ -255,7 +255,7 @@ What to know:
             GH_TOKEN: ${{ github.token }}
             REPO: ${{ github.repository }}
             PR: ${{ github.event.pull_request.number }}
-            PATTERN: '\.php$|^composer\.(json|lock)$|^phpunit\.xml$|^(database|lang|tests)/|^\.github/workflows/run-tests\.yml$'
+            PATTERN: '\.php$|^composer\.(json|lock)$|^phpunit\.xml$|^\.env\.ci$|^(database|lang|tests)/|^\.github/workflows/run-tests\.yml$'
           run: |
             # A manual run, an unreadable list or a list GitHub cut short (3000
             # files): run the check rather than skip it.
