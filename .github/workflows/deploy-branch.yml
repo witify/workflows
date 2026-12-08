@@ -10,20 +10,16 @@ name: Deploy branch
 #   on:
 #     push:
 #       branches: [dev, main]
-#     workflow_run:
-#       workflows: ["Laravel Pint"]
-#       types: [completed]
-#       branches: [dev, main]
 #   permissions:
 #     contents: write
 #   jobs:
 #     build:
 #       uses: witify/workflows/.github/workflows/deploy-branch.yml@v1
 #
-# The workflow_run trigger is for projects whose "Laravel Pint" workflow pushes
-# a "Fix styling" commit: a push made with GITHUB_TOKEN starts no `push` run, so
-# the deploy branch would miss that commit. With it, the workflow also runs when
-# Pint completes and always builds the tip of the branch.
+# A project whose "Laravel Pint" workflow still pushes a "Fix styling" commit
+# may add a workflow_run trigger on it: a push made with GITHUB_TOKEN starts no
+# `push` run, so the deploy branch would miss that commit. The convention is a
+# Pint that only checks, and no such trigger (see the README, Checks).
 
 on:
   workflow_call:
