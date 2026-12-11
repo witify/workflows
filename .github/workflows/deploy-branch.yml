@@ -16,6 +16,11 @@ name: Deploy branch
 #     build:
 #       uses: witify/workflows/.github/workflows/deploy-branch.yml@v1
 #
+# Source maps: pass the SENTRY_AUTH_TOKEN secret with the sentry-org and
+# sentry-project inputs, and the build sees all three as environment variables
+# (the Sentry plugin of vite or webpack uploads the maps). No .map file is ever
+# committed to the deploy branch while the token is set.
+#
 # A project whose "Laravel Pint" workflow still pushes a "Fix styling" commit
 # may add a workflow_run trigger on it: a push made with GITHUB_TOKEN starts no
 # `push` run, so the deploy branch would miss that commit. The convention is a
@@ -80,10 +85,22 @@ on:
         description: PHP extensions, when composer or php-lint is true.
         type: string
         default: mbstring, fileinfo, dom, mysql, imagick
+      sentry-org:
+        description: Slug of the Sentry organisation (witify, witify-qd), exposed to the build as SENTRY_ORG.
+        type: string
+        default: ""
+      sentry-project:
+        description: Slug of the Sentry project the source maps go to, exposed to the build as SENTRY_PROJECT.
+        type: string
+        default: ""
       dry_run:
         description: Build and list the files that would be committed, but push nothing.
         type: boolean
         default: false
+    secrets:
+      SENTRY_AUTH_TOKEN:
+        description: Sentry auth token (org token, scope project:releases), exposed to the build. Without it the build uploads no source maps.
+        required: false
 
 jobs:
   build:
@@ -193,9 +210,46 @@ jobs:
         if: steps.target.outputs.target != ''
         run: ${{ steps.pm.outputs.install }}
 
+      - name: Check the Sentry configuration
+        if: steps.target.outputs.target != ''
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ inputs.sentry-org }}
+          SENTRY_PROJECT: ${{ inputs.sentry-project }}
+        run: |
+          if [ -n "$SENTRY_AUTH_TOKEN" ] && { [ -z "$SENTRY_ORG" ] || [ -z "$SENTRY_PROJECT" ]; }; then
+            echo "::error::SENTRY_AUTH_TOKEN is passed, but sentry-org or sentry-project is empty: pass both, or no token to build without source maps."
+            exit 1
+          fi
+          if [ -z "$SENTRY_AUTH_TOKEN" ] && [ -n "$SENTRY_PROJECT" ]; then
+            echo "::warning::sentry-project is set but the SENTRY_AUTH_TOKEN secret is empty: no source maps are uploaded."
+          fi
+
       - name: Build assets
         if: steps.target.outputs.target != ''
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ inputs.sentry-org }}
+          SENTRY_PROJECT: ${{ inputs.sentry-project }}
         run: ${{ steps.pm.outputs.build }}
+
+      - name: Remove source maps
+        if: steps.target.outputs.target != ''
+        env:
+          HAS_SENTRY_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN != '' }}
+          PATHS: ${{ inputs.paths }}
+        run: |
+          # The maps went to Sentry: a leftover one would be served publicly.
+          set -euo pipefail
+          [ "$HAS_SENTRY_TOKEN" = "true" ] || exit 0
+          shopt -s nullglob
+          for pattern in $PATHS; do
+            for path in $pattern; do
+              if [ -d "$path" ]; then
+                find "$path" -type f -name '*.map' -print -delete
+              fi
+            done
+          done
 
       - name: Commit build and push to deploy branch
         if: steps.target.outputs.target != ''

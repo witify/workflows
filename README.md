@@ -96,6 +96,8 @@ Without the secret, when the app is not installed on the repository, or when Git
 | `language` | `fr` | Language of the changelog: `fr` or `en`. |
 | `model` | `gpt-6-luna` | OpenAI model that writes the changelog and chooses the bump. |
 | `app-client-id` | Witify's release app | Client ID of the [GitHub App](#github-app) that opens the pull request. Used only with the `RELEASE_APP_PRIVATE_KEY` secret. |
+| `sentry-org` | none | Slug of the Sentry organisation (`witify`, `witify-qd`), exposed to the build as `SENTRY_ORG`. |
+| `sentry-project` | none | Slug of the Sentry project, exposed to the build as `SENTRY_PROJECT`. |
 | `dry_run` | `false` | Write the body to the run summary and create or change nothing. |
 
 ### What to know
@@ -171,6 +173,27 @@ jobs:
 - No `workflow_run` trigger on "Laravel Pint". It was for the projects whose Pint workflow pushed a "Fix styling" commit; Pint only checks now (see [Checks](#checks)). With Pint on pull requests, the trigger would even rebuild `deploy-dev` after each of its runs on the release pull request, whose head branch is `dev`.
 - Then point the Forge site at `deploy` (production) or `deploy-dev` (staging).
 
+### Sentry source maps
+
+The build runs in CI, so the source maps can only be uploaded from there. Pass the token as a secret and name the organisation and the project:
+
+```yaml
+jobs:
+  build:
+    uses: witify/workflows/.github/workflows/deploy-branch.yml@v1
+    with:
+      sentry-org: witify
+      sentry-project: acme-frontend
+    secrets:
+      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+```
+
+- The build sees `SENTRY_AUTH_TOKEN`, `SENTRY_ORG` and `SENTRY_PROJECT` as environment variables. The project's build does the upload: `@sentry/vite-plugin` (or `@sentry/webpack-plugin` for Laravel Mix) last in the plugins, `build.sourcemap: "hidden"`, enabled only when the token is set.
+- The token is a Sentry **organisation token** (Settings → Developer Settings → Organization Tokens), stored as the `SENTRY_AUTH_TOKEN` secret of the GitHub organisation, or of the repository. Pass it explicitly as above, not with `secrets: inherit`.
+- A token without `sentry-org` and `sentry-project` fails the run before the build.
+- With the token, every `*.map` file under `paths` is deleted before the commit: a map left behind by a failed or partial upload is never served from the deploy branch.
+- Without the token, nothing changes: no upload, no deletion.
+
 ### Inputs
 
 | Input | Default | Purpose |
@@ -190,6 +213,8 @@ jobs:
 | `php-version` | `8.4` | PHP version, when `composer` or `php-lint` is true. |
 | `php-extensions` | `mbstring, fileinfo, dom, mysql, imagick` | PHP extensions, when `composer` or `php-lint` is true. |
 | `dry_run` | `false` | Build and list the files that would be committed, but push nothing. |
+
+Secret: `SENTRY_AUTH_TOKEN`, optional (see [Sentry source maps](#sentry-source-maps)).
 
 ### What to know
 
